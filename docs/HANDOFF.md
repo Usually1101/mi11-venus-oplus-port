@@ -894,3 +894,40 @@ system_server FATAL = 0
    而音频策略层 `Inputs (0)`（没有框架客户端）→ **HAL 级的 AON/MMAP 采集**；
    禁用 `com.oplus.nhs`/`gesture`/`eyeprotect` 无效，仍待查
 3. **约 10 分钟重启**：仍在
+
+## 2026-12-12 03:20 v0.51：手势导航修复
+
+### 根因
+
+`framework-res.apk` 里：
+
+```
+integer/config_navBarInteractionMode = 0     ← 三键导航
+```
+
+OnePlus 原机靠 RRO overlay（`android.framework.res.rro.oneplus`）改成 2，
+但该 overlay 在我们包上是 **immutable**（`cmd overlay enable` 报
+`cannot enable immutable overlay packages in runtime`）。
+
+### 修复：直接改 ARSC 里的整数值
+
+新工具 `tools/arsc_patch_integer.py`：
+- 解析 ResTable → 找到 `integer` 类型（type id 0x0e）的默认配置 chunk
+- 偏移表在 `chunk + header_size`（不是 entriesStart），entry 数据在 `chunk + entriesStart + offset`
+- 把 `0x010e00ba` 的 inline `Res_value.data` 从 0 改成 2
+- resources.arsc 保持 **stored**（不压缩）
+
+验证（aapt2）：
+```
+resource 0x010e00ba integer/config_navBarInteractionMode
+  () 2
+```
+
+v0.51 上机后 `settings put secure navigation_mode 2` →
+底部出现手势条，三键消失 ✓（截图 `out/v0.51-gesture.png`）
+
+### GitHub
+
+- 仓库：https://github.com/Usually1101/mi11-venus-oplus-port
+- Release v0.48：https://github.com/Usually1101/mi11-venus-oplus-port/releases/tag/v0.48
+  （2 个 1907 MB 分片，已公开）
