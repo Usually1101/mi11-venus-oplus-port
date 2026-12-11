@@ -1,0 +1,11 @@
+﻿# 大文件不入库（super / system 镜像、原始 OFP 分片）
+*.img
+!patches/mi_ext_min.img
+*.bin
+*.elf
+*.mbn
+*.zip
+*.tar
+out/
+incoming/
+*.log
