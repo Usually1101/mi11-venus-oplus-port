@@ -859,3 +859,38 @@ PowerManagerService 崩溃 = 0
 2. 怀疑 sound trigger（语音唤醒）在亮屏时打开音频通路：
    `sound_trigger_hw: stdev_open` / `cs35l41` 相关 dmesg
 3. 排除法：把媒体音量调到 0 后观察是否还有爆音（区分软件放音 vs 功放上电）
+
+## 2026-12-12 03:10 v0.50：干掉常驻热循环，系统终于稳定
+
+### 根因：TeleService 是 persistent 应用，启动即崩 → AMS 无限重启 → 每秒几十次
+
+`com.android.phone` = `/system_ext/priv-app/TeleService/TeleService.apk`，
+它依赖 QC IMS 类（`org.codeaurora.ims.QtiImsExtListenerBaseImpl`）而缺失 →
+`ClassNotFoundException` → 崩溃 → 因为是 persistent，AMS 立刻重启 → **热循环**。
+
+后果：CPU 被占满，system_server 处于持续降级状态 —— 这就是"相机打不开、主页/多任务点不动"的真正原因。
+
+**修复（v0.50）**：从 system_ext 删除 `priv-app/TeleService` 和 `priv-app/ims`
+（重建 system_ext 1069 MB），super 重新打包。
+
+### v0.50 验证结果
+
+```
+boot_completed = 1
+systemui = 3915   launcher = 4348
+phone 崩溃 = 0     ims 崩溃 = 0
+system_server FATAL = 0
+```
+
+桌面完整可用（截图 `out/v0.50b.png`：壁纸、相机图标、状态栏 33%、三键导航）。
+
+### 剩余问题与已定位的线索
+
+1. **相机**：`com.oplus.camera` 崩溃
+   `ClassNotFoundException: com.oplus.ocs.camera.configure.CameraConfigure`
+   → 该类**确实在** `OplusCamera.apk` 的 `classes12.dex` 里（已本地验证），
+     但运行时加载不到 → 多 dex/预编译 oat 的问题，待查
+2. **亮屏啸叫**：亮屏瞬间内核打开 3 个 ADC + MIC BIAS + cs35l41 PCM，
+   而音频策略层 `Inputs (0)`（没有框架客户端）→ **HAL 级的 AON/MMAP 采集**；
+   禁用 `com.oplus.nhs`/`gesture`/`eyeprotect` 无效，仍待查
+3. **约 10 分钟重启**：仍在
