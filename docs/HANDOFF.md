@@ -836,3 +836,26 @@ PowerManagerService 崩溃 = 0
 7. `oplus-services.jar` **NOP 版**色彩模式补丁（结构不变）
 8. super 增加 `mi_ext_a` 分区（空目录骨架，使 11 个 overlay 成功挂载）
 9. system 内 adb 授权钩子（`/dev/cust` 日志 + `/data/misc/adb/adb_keys` 自动写入）
+
+## 2026-12-12 01:50 「亮屏就响」排查 + v0.49
+
+现象：用户反馈"喇叭一亮屏就响"。
+
+排查：
+- `dumpsys audio` 所有 SoundPool 播放器均为 `state:idle` → **没有音频在播放**
+  → 说明不是软件放音，而是音频通路/功放（cs35l41）被反复开关产生的爆音
+- 发现 `com.oplus.audio.effectcenter`（`/product/app/AudioEffectCenter`）
+  每 3 秒尝试创建不存在的音频特效：
+  `AudioFlinger: createEffect() error -2 from getEffectDescriptor`
+  `ec7178ec-e5e1-4432-a3f4-4657e6795210` 不在 audio_effects.xml 里
+  → 每次尝试都会开关一次音效引擎，很可能是爆音源
+- v0.49 从 product 分区删除 `AudioEffectCenter` 并重建 product/system/super
+
+**结果：用户反馈仍会有爆音** → 说明不是它。
+
+下一步方向：
+1. `/vendor/etc/audio_effects.xml` 里同时挂了 `misoundfx`(小米) 和 `ozo_processing`(OPPO/OzO)，
+   在 venus 音频 HAL 上混用可能引发通路重配 → 试着精简该配置
+2. 怀疑 sound trigger（语音唤醒）在亮屏时打开音频通路：
+   `sound_trigger_hw: stdev_open` / `cs35l41` 相关 dmesg
+3. 排除法：把媒体音量调到 0 后观察是否还有爆音（区分软件放音 vs 功放上电）
