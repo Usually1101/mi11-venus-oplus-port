@@ -1011,3 +1011,56 @@ adb push signed.apk /data/local/tmp/x.apk && adb shell pm install -r /data/local
 - ⚠️ 拍照保存未验证成功（MediaStore/DCIM 里没有文件，待查）
 - ⚠️ OPPO 官方相机不可用（缺 OCS 模块，用第三方相机替代）
 - ⚠️ 音频滋滋声、充电 HAL、OPPO 私有 tag 依赖仍待处理
+
+## 2026-12-12 11:50 ✅ 相机完全打通（预览 + 拍照）
+
+### 结论
+
+v0.54 + 第三方相机 App（Fossify Camera）实测：
+
+- 预览实时画面 ✓
+- 拍照成功：`/sdcard/DCIM/IMG_20250101_094342.jpg`，**1872×4160 JPEG，144 KB** ✓
+- MediaStore 正确登记（`owner_package_name=org.fossify.camera`）✓
+- 正常重启后依然有效（不依赖任何临时 `setprop`）✓
+
+之前以为 `debug.sf.hw=1` 是关键 —— **是误判**：真正原因是那时补丁失效（工具 bug），
+表面症状是预览黑屏；补丁修好 + 重启后，`debug.sf.hw=0` 也能正常预览。
+
+### 相机问题完整链条（最终版）
+
+1. OPPO 官方相机不可用：`ClassNotFoundException: ...CameraConfigure`
+   → 该类在所有 dex 里只有引用没有定义（OPPO 的 OCS 模块是 OTA 下发，ROM 包里没有）
+   → **只能用第三方相机**，OPPO 相机无解
+2. 所有相机 App 建会话失败：
+   `IllegalArgumentException: Could not find tag for key 'com.oplus.is.sdk.camera.package'`
+   → `OplusCameraManager.parseSessionParameters` 硬读 OPPO 私有 HAL tag
+   → NOP 掉该方法（`oplus-framework.jar`）
+3. `oplus-framework.jar` 在 boot classpath，类被 AOT 编进
+   `boot-oplus-framework.{art,oat,vdex}` → 必须同时删除 boot image，jar 改动才生效
+4. 工具 bug：`dex_patch_nop.py` 里 `buf = bytearray(data)` 复制导致补丁不生效，
+   修掉后（就地修改）才真正写入
+
+### 安装第三方 App 的正确姿势（重要）
+
+直接 `pm install` 会被 PM 的 arsc 校验拒绝（即使 arsc 合规）。可行流程：
+
+```
+python tools\target_sdk_patch.py in.apk step1.apk 29
+zipalign -p -f 4 step1.apk step2.apk
+apksigner sign --ks tools\keys\stub.jks --ks-pass pass:android --key-pass pass:android --ks-key-alias stub --out signed.apk step2.apk
+adb install signed.apk
+```
+
+（`zipalign -p` 必须有，否则报 native libraries 提取失败）
+
+### 当前已知问题
+
+| 问题 | 状态 |
+|---|---|
+| 相机 | ✅ 已解决（第三方 App） |
+| OPPO 官方相机 | ❌ 无法修复（缺 OCS 模块） |
+| 音频滋滋声 | ⚠️ 待查（播放失真，疑似 amp/effect 链） |
+| 充电 | ⚠️ 缺 OPPO 充电 HAL，插线不充 |
+| 手势导航 | ✅ 已解决（ARSC 补丁） |
+| 应用安装 | ✅ 有绕过方案 |
+| 系统稳定性 | ✅ 多次整夜运行不重启 |
