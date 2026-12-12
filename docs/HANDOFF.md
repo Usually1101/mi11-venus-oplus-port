@@ -931,3 +931,83 @@ v0.51 上机后 `settings put secure navigation_mode 2` →
 - 仓库：https://github.com/Usually1101/mi11-venus-oplus-port
 - Release v0.48：https://github.com/Usually1101/mi11-venus-oplus-port/releases/tag/v0.48
   （2 个 1907 MB 分片，已公开）
+
+## 2026-12-12 11:00 v0.54：相机框架补丁修好（工具 bug），相机开始出帧
+
+### 重要：dex 补丁工具有个"静默失效"的 bug
+
+`tools/dex_patch_nop.py` 里：
+
+```python
+def patch_dex(data, descriptor, method_name):
+    buf = bytearray(data)     # ← 又复制了一份！
+    ...改写 buf...
+```
+
+调用方传入的 bytearray 被复制，**改的是副本**，所以 jar 里一个字节都没变
+（但脚本仍旧打印"已 NOP"，md5 也和原版一致 —— 一度被误判为生效）。
+
+修复：`patch_dex(buf, ...)` 直接就地修改传入的 bytearray。
+修好后校验：
+
+```
+原版 classes.dex 前 4 条指令: 0x0012 0x0439 0x0006 0x2070
+补丁 classes.dex 前 4 条指令: 0x0000 0x0000 0x0000 0x0000
+md5: 92dde98c... -> 09d2ad1f...
+dex2oat --compiler-filter=verify: rc=0
+```
+
+### 相机问题链（完整）
+
+1. `com.oplus.camera` 崩溃：`ClassNotFoundException: com.oplus.ocs.camera.configure.CameraConfigure`
+   → 该类在 APK 的所有 dex 里**只有引用没有定义**（用 class_def 解析确认），
+     属于 OPPO 的 "dex 容器"/OTA 下发模块，ROM 包里没有 → **OPPO 官方相机无法修复**，
+     只能用第三方相机（已实测安装 Fossify Camera 可行）
+2. 所有相机 App 黑屏：`IllegalArgumentException: Could not find tag for key
+   'com.oplus.is.sdk.camera.package'` ← `OplusCameraManager.parseSessionParameters` 硬读
+   OPPO 私有 HAL tag，venus HAL 没有 → 会话创建失败
+   → v0.54 用 NOP 补丁跳过该方法（`oplus-framework.jar`）
+3. `oplus-framework.jar` 是 boot classpath jar，类被 AOT 编进
+   `boot-oplus-framework.{art,oat,vdex}` → 改 jar 不生效，必须**同时删除 boot image**
+   （v0.53 起已删）
+4. v0.54 结果：`Could not find tag` 错误 **0** 次、`Unable to configure camera` **0** 次、
+   `dumpsys media.camera` 显示 **Frames produced: 635** → 相机管线已通
+
+### 第三方 APK 安装被 PM 拒（重要经验）
+
+现代 APK 直接 `pm install` 会报：
+
+```
+Failure [-124: Targeting R+ (version 30 and above) requires the resources.arsc
+of installed APKs to be stored uncompressed and aligned on a 4-byte boundary]
+```
+
+即使 arsc 确实 stored + 4 字节对齐也会被拒（该 PM 的校验有 bug）。
+**可行做法**：用 `tools/target_sdk_patch.py` 把 AndroidManifest 的
+`targetSdkVersion` 改到 29（绕过 R+ 校验），然后：
+
+```
+zipalign -p -f 4 in.apk out.apk
+apksigner sign --ks tools\keys\stub.jks --ks-pass pass:android --key-pass pass:android --ks-key-alias stub --out signed.apk out.apk
+adb push signed.apk /data/local/tmp/x.apk && adb shell pm install -r /data/local/tmp/x.apk
+```
+
+注意 zipalign 必须带 `-p`（page-align .so），否则报
+`INSTALL_FAILED_INVALID_APK: Failed to extract native libraries`。
+
+### 新增工具/脚本
+
+- `tools/dex_patch_nop.py` —— 保结构 NOP 补丁（修好 bug 后可用）
+- `tools/find_class_def.py` —— 全树搜索某个类是否被"定义"（区分引用）
+- `tools/target_sdk_patch.py` —— 改 APK targetSdkVersion（装老 SDK 绕过 PM bug）
+- `tools/arsc_patch_integer.py` —— 改 ARSC 整数值（手势导航就是用它）
+- `scripts/flash_super_safe.ps1` —— 序列号强绑定 + 稀疏镜像结构校验的刷机脚本
+  （有小米 14 接入时的误刷风险，已用此脚本规避）
+
+### 当前版本状态（v0.54）
+
+- ✅ 开机进桌面、手势导航、状态栏/导航栏正常
+- ✅ 相机管线打通（出帧、无会话错误）
+- ⚠️ 拍照保存未验证成功（MediaStore/DCIM 里没有文件，待查）
+- ⚠️ OPPO 官方相机不可用（缺 OCS 模块，用第三方相机替代）
+- ⚠️ 音频滋滋声、充电 HAL、OPPO 私有 tag 依赖仍待处理
