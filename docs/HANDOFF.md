@@ -1064,3 +1064,68 @@ adb install signed.apk
 | 手势导航 | ✅ 已解决（ARSC 补丁） |
 | 应用安装 | ✅ 有绕过方案 |
 | 系统稳定性 | ✅ 多次整夜运行不重启 |
+
+## 2026-12-13 12:15 ✅ v0.67：双清（全新数据）后首次成功启动
+
+这是移植工程的关键转折：之前的包都依赖 /data 里的历史状态，一旦 wipe data 就永久卡开机。
+v0.67 解决了**首次启动（first-boot）链路上的 5 个连环问题**，现在可以干净安装。
+
+### 必读：为什么"清数据就卡开机"
+
+PMS 在首次启动时要重新扫描全部系统包与 APEX，这套 OPPO 框架在这些检查上有 5 处会 fatal：
+
+1. **APEX 全部解析失败**
+   `IllegalStateException: Unable to parse: /system/apex/xxx.apex`
+   `Caused by: PackageManagerException: Targeting R+ ... requires the resources.arsc ... stored uncompressed and aligned`
+   → OPPO 在 `ParsingPackageUtils.parseBaseApk` 里的检查**逻辑写反**了
+   （`if-eqz containsAllocatedTable` 时跳过报错），导致 arsc 正常的包反而被拒。
+   **修复**：把该 `if-eqz`（38 0d 21 00）改成 `goto +0x21`（28 21 00 00）—— 无条件跳过
+
+2. **appsearch.apex 不能删**
+   删掉后 zygote 预加载 `android.app.ServiceRegistry` 失败 → `System zygote died`
+   → 必须保留（`android.app.appsearch` 类在它的 framework jar 里）
+
+3. **framework-res.apk 不能重签**
+   我们改过 ARSC 后重打包丢了 v2 签名 → `No APK Signature Scheme v2 signature`
+   用自签 key 重签 → `Signature mismatch on system package oplus for shared user android.uid.system`
+   **修复**：改用 **donor 原始 framework-res.apk**（原厂签名），配置改动另想办法
+
+4. **servicesExtension 检查**
+   `Required services extension package is missing` → 原版 framework-res 里的配置指向不存在的包
+   **修复**：patch `services.jar` 的该检查，直接返回 `"com.android.shell"`
+   （dex 偏移处 `22 02 f8 25 1a 03 de 8d` → `1a 03 4f bc 11 03 00 00`）
+
+5. **overlay 包重复**
+   `Application package com.android.systemui.overlay.fingerprint.anim.cosmos already installed`
+   原因：`/system/my_product/{overlay,product_overlay}` 与 product 分区重复
+   **修复**：删除这两个目录（96 MB）
+
+### 结论：哪些东西绝对不能动
+
+- ❌ **vendor 不能整包重建**（erofs 重建会丢 init 依赖的元信息 → 卡第一屏）
+- ❌ **framework-res.apk 不能改**（改了就没法保持原厂签名 → 共享 uid 签名冲突）
+- ❌ **不能删 appsearch.apex**（zygote 依赖）
+- ✅ 可以放心改的：`services.jar`（PMS 逻辑补丁）、`oplus-framework.jar`（相机 tag）、
+  `oplus-services.jar`（色彩模式）、`/system/my_product/{overlay,product_overlay}`（删除）
+
+### v0.67 实测
+
+```
+boot_completed = 1
+system_server  = 2872
+systemui       = 4703
+崩溃           = 0
+```
+
+桌面正常（截图 `out/v0.67-home.png`）。**双清后首次启动约 3 分钟**。
+
+### 新增工具
+
+- `tools/patch_arsc_check.py` —— 跳过 OPPO 写反的 arsc 检查
+- `scripts/flash_full_recovery.ps1` —— 完整恢复刷机（双清 + boot 链 + super）
+- `scripts/flash_live.ps1` —— 带实时日志的刷机（能看清中断点）
+
+### 回退项
+
+- 手势导航退回三键（framework-res 恢复原版，`config_navBarInteractionMode=0`）
+  → 下次用 **RRO overlay** 恢复，不改 framework-res
