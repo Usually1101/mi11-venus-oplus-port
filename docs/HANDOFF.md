@@ -1129,3 +1129,39 @@ systemui       = 4703
 
 - 手势导航退回三键（framework-res 恢复原版，`config_navBarInteractionMode=0`）
   → 下次用 **RRO overlay** 恢复，不改 framework-res
+
+## 2026-12-13 14:40 ✅ v0.69：手势导航恢复 + 重要修正：充电其实是正常的
+
+### 手势导航用 RRO overlay 恢复（不碰 framework-res）
+
+- 构建 RRO：`targetPackage=android`、`isStatic=true`、`integer/config_navBarInteractionMode=2`
+- 用 `aapt2 compile/link -I framework-res.apk` 构建，apksigner 签名（stub key）
+- **关键**：这套 OPPO 系统**不扫描 `/system/overlay`**，必须放在 **`/product/overlay/`**
+  （放 system 里 OMS 日志里连痕迹都没有）
+- 实测：`cmd overlay list` 显示 `[x] com.mi11port.navbar.gestural`，`navigation_mode=2`，
+  底部手势条恢复 ✓
+
+### ⚠️ 重要修正：充电是正常的
+
+之前记录"插线不充电"是**误判**：
+- `dumpsys battery` 里 `Battery current: -474000` 是**负值**，但这是该 PMIC 的符号约定，
+  **负数=充电中**
+- 实测 `capacity`：26% → 28% / 3 分钟 ≈ **每小时 40%**，充电很快
+- `Charger voltage: 0`（OPPO 电池服务报的）是因为 OPPO 充电 HAL 缺失，读不到数据，
+  **不代表没充电**
+- 底层状态正常：`input_suspend=0`、`restrict_chg=0`、`vbus_disable=0`
+- `usb_real_type=USB`（SDP 500mA 档）但依然能充到这个速度
+
+**结论：充电不是问题，不用修。**
+
+### v0.69 状态
+
+```
+boot_completed = 1
+systemui      = 4088
+崩溃           = 0
+overlay       = [x] com.mi11port.navbar.gestural
+导航模式       = 2（手势）
+已安装应用      = 216
+充电           = 26% → 28% / 3 分钟
+```
